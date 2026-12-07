@@ -111,16 +111,16 @@ if [ -n "${HONK_GIT_TAG:-}" ]; then
   fi
 fi
 
-echo "==> [6/6] openwrt/packages xray-core PKG_VERSION"
-XRAY_VER="$(resolve_openwrt_xray_core_version master || true)"
+echo "==> [6/6] ${XRAY_PACKAGES_REPO} (${XRAY_PACKAGES_BRANCH}) xray-core PKG_VERSION"
+XRAY_VER="$(resolve_immortalwrt_xray_core_version || true)"
 if [ -z "${XRAY_VER:-}" ]; then
-  bad "resolve_openwrt_xray_core_version returned empty"
+  bad "resolve_immortalwrt_xray_core_version returned empty"
 elif [[ ! "$XRAY_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   bad "xray-core version format unexpected: $XRAY_VER"
 elif ! git_remote_tag_exists "https://github.com/XTLS/Xray-core" "v${XRAY_VER}"; then
   bad "XTLS/Xray-core remote missing v${XRAY_VER}"
 else
-  ok "openwrt/packages xray-core=$XRAY_VER"
+  ok "xray-core=$XRAY_VER source=${XRAY_PACKAGES_REPO} branch=${XRAY_PACKAGES_BRANCH}"
 fi
 
 echo

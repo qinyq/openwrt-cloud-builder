@@ -2,6 +2,10 @@
 # 共享版本解析逻辑：ImmortalWrt / Argon 稳定 tag、daeuniverse Makefile 默认 pin
 # 供 diy-part2.sh 与 smoke-test-versions.sh 复用，避免两处漂移。
 
+# 每次构建跟随最新配方；Xray 与 Go 必须来自同一个 packages 源。
+XRAY_PACKAGES_REPO="${XRAY_PACKAGES_REPO:-https://github.com/immortalwrt/packages.git}"
+XRAY_PACKAGES_BRANCH="${XRAY_PACKAGES_BRANCH:-master}"
+
 resolve_immortalwrt_stable_tag() {
   local repo_url="${1:-https://github.com/immortalwrt/immortalwrt}"
   git ls-remote --tags --refs "$repo_url" 'v*' \
@@ -55,10 +59,12 @@ parse_honk_git_tag_from_makefile() {
   printf '%s\n' "$tag"
 }
 
-# 从 openwrt/packages 的 xray-core Makefile 解析 PKG_VERSION（默认 master）
-resolve_openwrt_xray_core_version() {
-  local branch="${1:-master}"
-  local makefile_url="https://raw.githubusercontent.com/openwrt/packages/${branch}/net/xray-core/Makefile"
+# 供独立的版本查询脚本使用；正式构建从实际检出的 Makefile 读取版本。
+resolve_immortalwrt_xray_core_version() {
+  local branch="${1:-$XRAY_PACKAGES_BRANCH}"
+  local repo_path="${XRAY_PACKAGES_REPO#https://github.com/}"
+  repo_path="${repo_path%.git}"
+  local makefile_url="https://raw.githubusercontent.com/${repo_path}/${branch}/net/xray-core/Makefile"
   local version
   version="$(curl -fsSL "$makefile_url" | sed -n 's/^PKG_VERSION:=//p' | head -1)"
   version="${version#"${version%%[![:space:]]*}"}"

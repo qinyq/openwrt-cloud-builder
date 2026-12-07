@@ -6,6 +6,7 @@ on:
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
   TZ: Asia/Shanghai
+  CCACHE_MAXSIZE: 5G
 
 jobs:
   build:
@@ -53,33 +54,44 @@ jobs:
     - name: Clone OpenWrt source code
       run: git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
 
-    # 【改动 1】：使用全新的 ccache 专属缓存键和路径
-    - name: Restore OpenWrt ccache
+    - name: Restore OpenWrt dl
+      id: cache_dl
       uses: actions/cache/restore@v4
       with:
-        path: |
-          openwrt/dl
-          openwrt/.ccache
-        key: ${{ runner.os }}-openwrt-ccache-${{ hashFiles('seed.config') }}-${{ github.run_id }}
+        path: openwrt/dl
+        key: ${{ runner.os }}-${{ runner.arch }}-openwrt-dl-${{ env.REPO_BRANCH }}-${{ hashFiles('seed.config') }}
         restore-keys: |
-          ${{ runner.os }}-openwrt-ccache-${{ hashFiles('seed.config') }}-
-          ${{ runner.os }}-openwrt-ccache-
+          ${{ runner.os }}-${{ runner.arch }}-openwrt-dl-${{ env.REPO_BRANCH }}-
+          ${{ runner.os }}-${{ runner.arch }}-openwrt-dl-
 
-    - name: Update and install feeds
+    - name: Restore OpenWrt ccache
+      id: cache_ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: openwrt/.ccache
+        key: ${{ runner.os }}-${{ runner.arch }}-openwrt-ccache-${{ env.REPO_BRANCH }}-${{ hashFiles('seed.config') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-openwrt-ccache-${{ env.REPO_BRANCH }}-
+          ${{ runner.os }}-${{ runner.arch }}-openwrt-ccache-
+
+    - name: Update feeds
       run: |
         cd openwrt
         [ -e ../scripts/diy-part1.sh ] && bash ../scripts/diy-part1.sh
         ./scripts/feeds update -a
-        ./scripts/feeds install -a
 
     - name: Apply custom config and scripts
       run: |
         [ -e files ] && cp -r files openwrt/files
         cd openwrt
-        [ -e ../scripts/diy-part2.sh ] && bash ../scripts/diy-part2.sh
-        [ -e ../seed.config ] && mv ../seed.config .config
-        # 【改动 2】：强行开启 OpenWrt 的 ccache 编译加速功能
+        bash ../scripts/diy-part2.sh
+        # 覆盖完成后只重建索引，不重新拉取 feeds，以免覆盖刚注入的包。
+        ./scripts/feeds update -i -a
+        ./scripts/feeds install -a
+        cp ../seed.config .config
+        # 使用构建系统自身的清理机制，保留依赖判断所需的 stamps。
         echo "CONFIG_CCACHE=y" >> .config
+        echo "CONFIG_AUTOREMOVE=y" >> .config
         make defconfig
 
     # 官方 daeuniverse 包：dae 用 host Go+clang；honk 用 Rust stable/nightly + bpf-linker
@@ -129,72 +141,70 @@ jobs:
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
 
-    # ==================== 【阶段一：打铁并建立哈希库】 ====================
-    - name: Compile Tools & Toolchain
-      run: |
-        cd openwrt
-        echo "=== [1/2] Compiling Host Tools ==="
-        make tools/install -j$(nproc) || make tools/install -j1 V=s
-        echo "=== [2/2] Compiling Cross Toolchain (gcc, musl, llvm) ==="
-        make toolchain/install -j$(nproc) || make toolchain/install -j1 V=s
-
-    # ==================== 【中途插队：立刻强制存盘 ccache】 ====================
-    - name: Save ccache Midway
+    - name: Save OpenWrt dl cache
+      if: steps.cache_dl.outcome == 'success' && steps.cache_dl.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: |
-          openwrt/dl
-          openwrt/.ccache
-        key: ${{ runner.os }}-openwrt-ccache-${{ hashFiles('seed.config') }}-${{ github.run_id }}
+        path: openwrt/dl
+        key: ${{ steps.cache_dl.outputs.cache-primary-key }}
 
-    # ==================== 【过河拆桥：极限清理打铁残渣】 ====================
+    - name: Compile Tools & Toolchain
+      run: |
+        set -o pipefail
+        mkdir -p build-logs
+        cd openwrt
+        make tools/install -j"$(nproc)" 2>&1 | tee ../build-logs/tools.log \
+          || make tools/install -j1 V=s 2>&1 | tee ../build-logs/tools-retry.log
+        make toolchain/install -j"$(nproc)" 2>&1 | tee ../build-logs/toolchain.log \
+          || make toolchain/install -j1 V=s 2>&1 | tee ../build-logs/toolchain-retry.log
+        df -hT
+
+    # 清理 Stage 1 庞大的中间编译产物（llvm/gcc/binutils/toolchain），为 Stage 2 腾出磁盘空间
     - name: Extreme Cleanup (Free space for Packages)
       run: |
         cd openwrt
         echo "=== 磁盘清理前 ==="
         df -hT
-        
-        # 1. 砸碎模具：删除已经安装到 staging_dir 的宿主机和工具链的中间编译产物
-        # 这些东西极其庞大（尤其是 llvm），删掉至少能瞬间腾出 10GB-15GB 空间！
         rm -rf build_dir/toolchain-*
         rm -rf build_dir/host/llvm-*
         rm -rf build_dir/host/gcc-*
         rm -rf build_dir/host/binutils-*
-        rm -rf build_dir/host/go-*
-        
-        # 2. 给 ccache 上紧箍咒：限制它的最大容量为 5GB，超出会自动清理旧缓存
-        [ -f ./staging_dir/host/bin/ccache ] && ./staging_dir/host/bin/ccache -M 5G || true
-        
+        [ -f ./staging_dir/host/bin/ccache ] && ./staging_dir/host/bin/ccache -M "$CCACHE_MAXSIZE" || true
         echo "=== 磁盘清理后 ==="
         df -hT
 
-    # ==================== 【阶段二：编译插件与固件】 ====================
     - name: Compile Packages & Target Firmware
       id: compile
       run: |
+        set -o pipefail
+        mkdir -p build-logs
         cd openwrt
-        echo "=== Compiling target packages and image ==="
-        make -j$(nproc) || make -j1 || make -j1 V=s
-        echo "status=success" >> $GITHUB_OUTPUT
-        grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
-        [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
-        echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+        make -j"$(nproc)" 2>&1 | tee ../build-logs/firmware.log \
+          || make -j1 V=s 2>&1 | tee ../build-logs/firmware-retry.log
+        echo "status=success" >> "$GITHUB_OUTPUT"
+
+    # 仅在未精确命中时保存本次积累的 ccache，避免同 key 重复上传或撑爆 10GB 上限。
+    - name: Save OpenWrt ccache
+      if: always() && steps.cache_ccache.outcome == 'success' && steps.cache_ccache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: openwrt/.ccache
+        key: ${{ steps.cache_ccache.outputs.cache-primary-key }}
 
     - name: Organize files (Extract firmware)
       id: organize
       if: steps.compile.outputs.status == 'success' && !cancelled()
       run: |
         cd openwrt/bin/targets/*/*
-        # 创建一个绝对干净的发布专属目录
         mkdir -p release_firmware
-        # 白名单模式：只把你要的那个带 efi 且压缩过的固件移进去
         find . -maxdepth 1 -name "*squashfs-combined-efi.img.gz" -exec mv {} release_firmware/ \;
+        # 缺少目标固件时失败，避免发布空 Release。
+        compgen -G 'release_firmware/*squashfs-combined-efi.img.gz' > /dev/null
         
         # 将发布目录的路径存入环境变量
         echo "FIRMWARE=$PWD/release_firmware" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
         
-    # ====== 【神级补救位：无论后面如何挂，这里都会提供网页临时下载】 ======
     - name: Upload firmware to Artifacts (网页端临时下载通道)
       uses: actions/upload-artifact@v4
       # 即使后面的步骤或者前面的某些步骤有小瑕疵，只要固件整理出来了就必须上传
@@ -208,14 +218,11 @@ jobs:
       id: tag
       if: steps.organize.outputs.status == 'success' && !cancelled()
       run: |
-        # 核心修复：先获取一次绝对的 Unix 时间戳，杜绝任何时间漂移
         CURRENT_TS=$(date +%s)
         
-        # 利用这个唯一时间戳，格式化出标签名和展示用的时间
         TAG_TIME=$(date -d @$CURRENT_TS +"%Y.%m.%d-%H%M")
         DISPLAY_TIME=$(date -d @$CURRENT_TS +"%Y-%m-%d %H:%M")
         
-        # 统一赋值
         echo "release_tag=$TAG_TIME" >> $GITHUB_OUTPUT
         
         touch release.txt
@@ -223,7 +230,7 @@ jobs:
         echo "- **编译时间**: $DISPLAY_TIME" >> release.txt
         echo "- **适用架构**: x86_64" >> release.txt
         echo "- **基础版本**: ImmortalWrt ${{ env.REPO_BRANCH }}" >> release.txt
-        echo "- **核心插件**: dae/honk (daeuniverse/openwrt-packages), xray-core (openwrt/packages), smartdns" >> release.txt
+        echo "- **核心插件**: dae/honk (daeuniverse/openwrt-packages), xray-core ${XRAY_VERSION} (${XRAY_GO_DEP}), smartdns" >> release.txt
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: Publish to GitHub Releases (Publish firmware)
@@ -236,3 +243,15 @@ jobs:
         body_path: release.txt
         # 这里只会上传那个专属目录里的唯一一个文件
         files: ${{ env.FIRMWARE }}/*
+
+    - name: Upload build failure logs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: OpenWrt_Build_Failure_${{ github.run_id }}_${{ github.run_attempt }}
+        path: |
+          build-logs/
+          openwrt/.config
+          openwrt/feeds.conf.default
+        include-hidden-files: true
+        retention-days: 7
