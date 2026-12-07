@@ -55,6 +55,18 @@ parse_honk_git_tag_from_makefile() {
   printf '%s\n' "$tag"
 }
 
+# 从 openwrt/packages 的 xray-core Makefile 解析 PKG_VERSION（默认 master）
+resolve_openwrt_xray_core_version() {
+  local branch="${1:-master}"
+  local makefile_url="https://raw.githubusercontent.com/openwrt/packages/${branch}/net/xray-core/Makefile"
+  local version
+  version="$(curl -fsSL "$makefile_url" | sed -n 's/^PKG_VERSION:=//p' | head -1)"
+  version="${version#"${version%%[![:space:]]*}"}"
+  version="${version%"${version##*[![:space:]]}"}"
+  [ -n "$version" ] || return 1
+  printf '%s\n' "$version"
+}
+
 # 确认远端存在该 tag（不 clone）
 git_remote_tag_exists() {
   local repo_url="$1"

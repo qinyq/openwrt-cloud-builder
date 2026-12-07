@@ -223,7 +223,7 @@ jobs:
         echo "- **编译时间**: $DISPLAY_TIME" >> release.txt
         echo "- **适用架构**: x86_64" >> release.txt
         echo "- **基础版本**: ImmortalWrt ${{ env.REPO_BRANCH }}" >> release.txt
-        echo "- **核心插件**: dae/honk (daeuniverse/openwrt-packages), xray-core, passwall2" >> release.txt
+        echo "- **核心插件**: dae/honk (daeuniverse/openwrt-packages), xray-core (openwrt/packages), smartdns" >> release.txt
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: Publish to GitHub Releases (Publish firmware)

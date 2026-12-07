@@ -10,16 +10,8 @@ source "$SCRIPT_DIR/lib/resolve-versions.sh"
 sed -i 's/192.168.1.1/192.168.99.1/g' package/base-files/files/bin/config_generate
 
 
-# 判断压缩包是否存在，存在则解压到 package/custom/ 目录下
-if [ -f ../local-packages/openwrt-passwall2.tgz ]; then
-    echo "Found openwrt-passwall2.tgz, extracting..."
-    # 确保 custom 目录存在
-    mkdir -p package/custom
-    # 解压文件
-    tar -zxf ../local-packages/openwrt-passwall2.tgz -C package/custom/
-else
-    echo "Warning: openwrt-passwall2.tgz not found!"
-fi
+# Passwall2 本地包已迁到 obsoleted/（改用 dae/honk 后不再注入）。
+# 恢复方法见 obsoleted/README.md 与 obsoleted/scripts/diy-part2.passwall2.sh
 
 # ========================================================
 # 1. 物理抹杀 ImmortalWrt 官方版 rtp2httpd (拔草除根)
@@ -113,3 +105,43 @@ echo "Cloning jerrykuku/luci-theme-argon at ${ARGON_GIT_TAG}..."
 git clone --depth 1 --branch "$ARGON_GIT_TAG" \
   https://github.com/jerrykuku/luci-theme-argon.git package/custom/luci-theme-argon
 echo "argon ready: ${ARGON_GIT_TAG}"
+
+# ========================================================
+# 5. 仅覆盖 xray-core：用 openwrt/packages master 替换 ImmortalWrt 钉死的旧版
+#    ImmortalWrt 稳定 tag（如 v25.12.2）会把 packages feed pin 到旧 commit，
+#    其中 xray-core 可能停在 26.3.x；openwrt/packages 通常更新更快。
+#    原地替换 feeds/packages/net/xray-core，保留相对路径
+#    include ../../lang/golang/golang-package.mk，避免放到 package/custom 后路径断裂。
+# ========================================================
+echo "Overriding xray-core with openwrt/packages (master)..."
+XRAY_TMP="$(mktemp -d)"
+cleanup_xray_tmp() { rm -rf "$XRAY_TMP"; }
+trap cleanup_xray_tmp EXIT
+
+curl -fsSL https://github.com/openwrt/packages/archive/refs/heads/master.tar.gz \
+  | tar -xz -C "$XRAY_TMP"
+if [ ! -d "$XRAY_TMP/packages-master/net/xray-core" ]; then
+  echo "ERROR: openwrt/packages archive missing net/xray-core" >&2
+  exit 1
+fi
+
+rm -rf feeds/packages/net/xray-core
+rm -rf package/feeds/*/xray-core
+rm -rf package/custom/xray-core
+mv "$XRAY_TMP/packages-master/net/xray-core" feeds/packages/net/xray-core
+
+# feeds install 之后若软链已断，补回
+if [ -d package/feeds/packages ]; then
+  ln -sfn ../../../feeds/packages/net/xray-core package/feeds/packages/xray-core
+fi
+
+XRAY_PKG_VER="$(sed -n 's/^PKG_VERSION:=//p' feeds/packages/net/xray-core/Makefile | head -1)"
+XRAY_PKG_VER="${XRAY_PKG_VER#"${XRAY_PKG_VER%%[![:space:]]*}"}"
+XRAY_PKG_VER="${XRAY_PKG_VER%"${XRAY_PKG_VER##*[![:space:]]}"}"
+if [ -z "$XRAY_PKG_VER" ]; then
+  echo "ERROR: failed to parse PKG_VERSION from overridden xray-core Makefile" >&2
+  exit 1
+fi
+echo "xray-core ready: openwrt/packages master PKG_VERSION=${XRAY_PKG_VER}"
+trap - EXIT
+cleanup_xray_tmp
