@@ -8,6 +8,7 @@
 | 路径 | 说明 |
 |---|---|
 | `seed.proxy-stack.config` | 仅归档 nikki / passwall2 及其直接绑定的配套选项 |
+| `seed.zerotier.config` | ZeroTier 及其 LuCI；恢复时合并回 `seed.config` 即可，无需其他脚本 |
 | `scripts/diy-part1.nikki.sh` | 往 `feeds.conf.default` 挂 nikki 源 |
 | `scripts/diy-part2.passwall2.sh` | 解压 `openwrt-passwall2.tgz` 到 `package/custom/` |
 | `local-packages/openwrt-passwall2.tgz` | Passwall2 本地源码包 |
